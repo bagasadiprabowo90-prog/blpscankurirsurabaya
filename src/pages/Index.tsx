@@ -12,6 +12,7 @@ import {
   addBulkResi, 
   getAllResi, 
   deleteResi, 
+  deleteMultipleResi,
   deleteDuplicates, 
   resetAllData, 
   deleteResiByCategory,
@@ -22,6 +23,16 @@ import {
   importFromJSON,
   ResiRecord 
 } from '@/lib/db';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { CourierCategory, COURIER_CATEGORIES } from '@/lib/courierCategories';
 import { soundManager } from '@/lib/soundManager';
 import { exportToExcel } from '@/lib/excelExport';
@@ -66,6 +77,9 @@ const Index = () => {
   // === Search state ===
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
+
+  // === Delete Confirmation Dialog state (1 resi atau beberapa resi sekaligus) ===
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
 
   const { toast } = useToast();
 
@@ -363,28 +377,60 @@ const Index = () => {
     }
   }, [toast, activeCategory]);
 
-  // Handle delete single record
-  const handleDelete = useCallback(async (id: string) => {
-    try {
-      const targetRecord = records.find(r => r.id === id);
-      await deleteResi(id);
-      await reorderRowNumbers(); // Reorder after single delete
-      await loadData(); // Refresh all data
+  // Buka dialog konfirmasi hapus untuk 1 resi
+  const handleRequestDelete = useCallback((id: string) => {
+    setPendingDeleteIds([id]);
+  }, []);
 
-      toast({
-        title: "Resi Berhasil Dihapus",
-        description: targetRecord ? `Resi ${targetRecord.resi} telah dihapus` : "Resi telah dihapus",
-      });
+  // Buka dialog konfirmasi hapus untuk beberapa resi sekaligus (checklist)
+  const handleRequestDeleteMultiple = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setPendingDeleteIds(ids);
+  }, []);
+
+  // Daftar record yang sedang menunggu konfirmasi hapus (untuk ditampilkan di dialog)
+  const pendingDeleteRecords = useMemo(() => {
+    if (pendingDeleteIds.length === 0) return [];
+    const idSet = new Set(pendingDeleteIds);
+    return records.filter((r) => idSet.has(r.id));
+  }, [records, pendingDeleteIds]);
+
+  // Eksekusi hapus setelah user klik konfirmasi di pop-up AlertDialog
+  const handleConfirmDelete = useCallback(async () => {
+    if (pendingDeleteIds.length === 0) return;
+    const idsToDelete = [...pendingDeleteIds];
+    setPendingDeleteIds([]);
+
+    try {
+      if (idsToDelete.length === 1) {
+        const id = idsToDelete[0];
+        const targetRecord = records.find(r => r.id === id);
+        await deleteResi(id);
+        await loadData();
+
+        toast({
+          title: "Resi Berhasil Dihapus",
+          description: targetRecord ? `Resi ${targetRecord.resi} telah dihapus` : "Resi telah dihapus",
+        });
+      } else {
+        const count = await deleteMultipleResi(idsToDelete);
+        await loadData();
+
+        toast({
+          title: "Resi Berhasil Dihapus",
+          description: `${count} resi yang dipilih telah dihapus`,
+        });
+      }
       soundManager.playSuccess();
     } catch (error) {
-      console.error('Error deleting record:', error);
+      console.error('Error deleting record(s):', error);
       toast({
         title: "Gagal Menghapus Resi",
         description: error instanceof Error ? error.message : "Terjadi kesalahan",
         variant: "destructive",
       });
     }
-  }, [records, toast]);
+  }, [pendingDeleteIds, records, toast]);
 
   // Handle delete all duplicates
   const handleDeleteDuplicates = useCallback(async () => {
@@ -867,13 +913,14 @@ const Index = () => {
               onScopeChange={setSearchScope}
               activeCategory={activeCategory}
               onJumpToCategory={setActiveCategory}
-              onDeleteSingle={handleDelete}
+              onDeleteSingle={handleRequestDelete}
             />
 
             <div className="flex-1 min-h-0">
               <ResiTable
                 records={displayedRecords}
-                onDelete={handleDelete}
+                onDelete={handleRequestDelete}
+                onDeleteMultiple={handleRequestDeleteMultiple}
                 showCategory={searchScope === 'all' && searchQuery.trim().length > 0}
                 searchQuery={searchQuery}
                 onClearSearch={() => setSearchQuery('')}
@@ -882,6 +929,71 @@ const Index = () => {
           </div>
         </div>
       </main>
+
+      {/* Delete Confirmation Dialog (Single & Multiple Resi) */}
+      <AlertDialog
+        open={pendingDeleteIds.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteIds([]);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingDeleteIds.length === 1
+                ? 'Hapus Resi Ini?'
+                : `Hapus ${pendingDeleteIds.length} Resi Terpilih?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                {pendingDeleteIds.length === 1 ? (
+                  <p>
+                    Tindakan ini akan menghapus resi{' '}
+                    <span className="font-mono font-bold text-foreground">
+                      {pendingDeleteRecords[0]?.resi || ''}
+                    </span>{' '}
+                    dari database. Nomor urut akan disesuaikan kembali secara otomatis.
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      Tindakan ini akan menghapus{' '}
+                      <b className="text-foreground">{pendingDeleteIds.length} resi</b> yang dipilih dari database:
+                    </p>
+                    <div className="max-h-36 overflow-y-auto rounded-md border bg-muted/40 p-2 font-mono text-xs text-foreground space-y-1">
+                      {pendingDeleteRecords.slice(0, 20).map((r) => (
+                        <div key={r.id} className="flex items-center justify-between">
+                          <span>#{r.rowNumber} — {r.resi}</span>
+                          <span className="text-[10px] uppercase text-muted-foreground">{r.category}</span>
+                        </div>
+                      ))}
+                      {pendingDeleteRecords.length > 20 && (
+                        <div className="text-muted-foreground italic pt-1">
+                          ...dan {pendingDeleteRecords.length - 20} resi lainnya
+                        </div>
+                      )}
+                    </div>
+                    <p className="text-xs">
+                      Nomor urut resi yang tersisa akan disesuaikan kembali secara otomatis.
+                    </p>
+                  </>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Batal</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmDelete}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {pendingDeleteIds.length === 1
+                ? 'Ya, Hapus Resi'
+                : `Ya, Hapus (${pendingDeleteIds.length})`}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Watchlist Alert Modal — Bunyi Siren & Flashing Overlay */}
       {watchlistAlertResi && (

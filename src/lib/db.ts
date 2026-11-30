@@ -236,6 +236,20 @@ export async function deleteResi(id: string): Promise<void> {
   await reorderRowNumbers();
 }
 
+export async function deleteMultipleResi(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const db = await getDB();
+  const tx = db.transaction('resi', 'readwrite');
+  for (const id of ids) {
+    tx.objectStore('resi').delete(id);
+  }
+  await tx.done;
+
+  // Reorder row numbers after deletion
+  await reorderRowNumbers();
+  return ids.length;
+}
+
 export async function deleteDuplicates(): Promise<number> {
   const db = await getDB();
   const allResi = await db.getAll('resi');
