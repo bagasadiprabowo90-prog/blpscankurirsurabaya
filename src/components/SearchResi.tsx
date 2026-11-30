@@ -159,33 +159,66 @@ export function SearchResi({
             <span>Cari</span>
           </Button>
 
-          {/* Scope Toggle: Tab Ini vs Semua Tab */}
-          <div className="inline-flex rounded-md border border-input p-0.5 bg-muted/40 text-xs shrink-0">
+          {/* Scope Toggle: Tab Ini vs Semua Tab (dengan sliding highlight pill & motion effect) */}
+          <div
+            role="group"
+            aria-label="Cakupan pencarian"
+            className="relative grid grid-cols-2 items-center h-9 rounded-lg border border-border/80 p-1 bg-muted/70 text-xs shrink-0 select-none overflow-hidden shadow-inner"
+          >
+            {/* Sliding Active Pill Indicator */}
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-md shadow-sm',
+                'transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                searchScope === 'all' ? 'translate-x-full bg-primary' : 'translate-x-0'
+              )}
+              style={
+                searchScope === 'current'
+                  ? { backgroundColor: activeConfig.color }
+                  : undefined
+              }
+            />
+
             <button
               type="button"
               onClick={() => onScopeChange('current')}
+              aria-pressed={searchScope === 'current'}
               className={cn(
-                'px-2.5 py-1 rounded-sm font-medium transition-all text-xs',
+                'relative z-10 flex items-center justify-center gap-1.5 px-3 h-full rounded-md text-xs font-semibold tracking-wide transition-all duration-300',
                 searchScope === 'current'
-                  ? 'bg-background text-foreground shadow-xs'
+                  ? 'text-white drop-shadow-xs scale-[1.02]'
                   : 'text-muted-foreground hover:text-foreground'
               )}
               title={`Hanya cari di tab ${activeConfig.name}`}
             >
-              Tab {activeConfig.shortName}
+              <span
+                className={cn(
+                  'w-1.5 h-1.5 rounded-full transition-all duration-300',
+                  searchScope === 'current' ? 'bg-white scale-110' : 'opacity-70'
+                )}
+                style={
+                  searchScope !== 'current'
+                    ? { backgroundColor: activeConfig.color }
+                    : undefined
+                }
+              />
+              <span>Tab {activeConfig.shortName}</span>
             </button>
+
             <button
               type="button"
               onClick={() => onScopeChange('all')}
+              aria-pressed={searchScope === 'all'}
               className={cn(
-                'px-2.5 py-1 rounded-sm font-medium transition-all text-xs',
+                'relative z-10 flex items-center justify-center gap-1.5 px-3 h-full rounded-md text-xs font-semibold tracking-wide transition-all duration-300',
                 searchScope === 'all'
-                  ? 'bg-background text-foreground shadow-xs'
+                  ? 'text-primary-foreground drop-shadow-xs scale-[1.02]'
                   : 'text-muted-foreground hover:text-foreground'
               )}
               title="Cari di semua kategori kurir"
             >
-              Semua Tab
+              <span>Semua Tab</span>
             </button>
           </div>
 
