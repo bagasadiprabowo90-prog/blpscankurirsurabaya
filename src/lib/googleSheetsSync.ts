@@ -44,6 +44,15 @@ export const CATEGORY_TO_SHEET_NAME: Record<CourierCategory, string> = {
   'spare': 'LAINNYA',
 };
 
+// Reverse mapping nama sheet Google Sheets ke kategori aplikasi
+export const SHEET_NAME_TO_CATEGORY: Record<string, CourierCategory> = {
+  'SHOPEE': 'shopee',
+  'ANTERAJA': 'anteraja',
+  'JNE': 'jne',
+  'INSTAN': 'instan-sameday',
+  'LAINNYA': 'spare',
+};
+
 // Prepare data untuk dikirim ke Google Sheets
 // IMPORTANT: hanya kirim kategori yang memiliki data
 // IMPORTANT: rowNumber adalah nomor urut dari database aplikasi
@@ -317,6 +326,91 @@ export async function syncToGoogleSheets(
     return {
       success: false,
       message: error instanceof Error ? error.message : 'Gagal sync ke Google Sheets'
+    };
+  }
+}
+
+// =====================================================================
+// TARIK DATA DARI GOOGLE SHEETS BERDASARKAN TANGGAL (YYYY-MM-DD)
+// =====================================================================
+export interface FetchSheetByDateResult {
+  success: boolean;
+  date: string;
+  records: ResiRecord[];
+  error?: string;
+}
+
+export async function fetchSheetDataByDate(dateKey: string): Promise<FetchSheetByDateResult> {
+  try {
+    const response = await fetch(
+      `${APPS_SCRIPT_URL}?action=getDataByDate&date=${encodeURIComponent(dateKey)}`,
+      { method: 'GET' }
+    );
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const rawText = await response.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new Error('Response dari Apps Script bukan JSON yang valid.');
+    }
+
+    if (!parsed || parsed.success === false) {
+      throw new Error(parsed?.error || 'Gagal mengambil data dari Google Sheets');
+    }
+
+    // Jika Apps Script yang ter-deploy masih versi lama (< v4.0),
+    // doGet akan membalas default response tanpa field `records`.
+    if (!parsed.records || typeof parsed.records !== 'object') {
+      throw new Error(
+        'Apps Script belum mendukung tarik data per tanggal (butuh v4.0). Silakan deploy ulang apps-script/Code.gs.'
+      );
+    }
+
+    const fallbackTs = new Date(`${dateKey}T00:00:00`).getTime() || Date.now();
+    const mappedRecords: ResiRecord[] = [];
+
+    for (const [sheetName, rows] of Object.entries(parsed.records as Record<string, any[]>)) {
+      if (!Array.isArray(rows)) continue;
+      const category: CourierCategory =
+        SHEET_NAME_TO_CATEGORY[sheetName.toUpperCase()] || 'spare';
+
+      rows.forEach((row, idx) => {
+        const resi = String(row?.resi || '').trim().toUpperCase();
+        if (!resi) return;
+
+        const rowNo = Number(row?.no) || idx + 1;
+        const ts = Number(row?.timestamp) || fallbackTs + idx;
+        const isDuplicate = String(row?.status || '').toUpperCase() === 'DUPLIKAT';
+
+        mappedRecords.push({
+          id: `sheet-${dateKey}-${sheetName}-${idx}-${resi}`,
+          resi,
+          category,
+          timestamp: ts,
+          isDuplicate,
+          rowNumber: rowNo,
+          syncedToSheet: true,
+        });
+      });
+    }
+
+    return {
+      success: true,
+      date: dateKey,
+      records: mappedRecords,
+    };
+  } catch (error) {
+    console.error('[FetchSheetByDate] Error:', error);
+    return {
+      success: false,
+      date: dateKey,
+      records: [],
+      error: error instanceof Error ? error.message : 'Gagal menarik data dari Google Sheets',
     };
   }
 }

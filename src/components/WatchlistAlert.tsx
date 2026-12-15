@@ -6,6 +6,7 @@ import { soundManager } from '@/lib/soundManager';
 interface WatchlistAlertProps {
   resi: string;
   onDismiss: () => void;
+  savedToList?: boolean;
 }
 
 /**
@@ -14,7 +15,7 @@ interface WatchlistAlertProps {
  * User harus klik "KONFIRMASI" atau scan ulang resi yang sama untuk menutup
  * (logika scan-lock ada di processScan, Index.tsx). Keyboard/Enter tidak menutup alert.
  */
-export function WatchlistAlert({ resi, onDismiss }: WatchlistAlertProps) {
+export function WatchlistAlert({ resi, onDismiss, savedToList = true }: WatchlistAlertProps) {
   const [pulseCount, setPulseCount] = useState(0);
 
   // Pulse animation counter
@@ -111,6 +112,13 @@ export function WatchlistAlert({ resi, onDismiss }: WatchlistAlertProps) {
           <p className="mt-4 text-sm text-muted-foreground">
             Pisahkan paket ini dan periksa lebih lanjut.
           </p>
+          <div className="mt-3">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border bg-muted/60 text-muted-foreground">
+              {savedToList
+                ? '✓ Tercatat di list scan'
+                : '• Deteksi saja (tidak masuk ke list scan)'}
+            </span>
+          </div>
         </div>
 
         {/* Action */}

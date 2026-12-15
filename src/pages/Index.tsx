@@ -5,7 +5,17 @@ import { ResiTable } from '@/components/ResiTable';
 import { StatsCard } from '@/components/StatsCard';
 import { ActionButtons } from '@/components/ActionButtons';
 import { SearchResi } from '@/components/SearchResi';
-import { WatchlistPanel, WatchlistItem, loadWatchlist, saveWatchlist, loadWatchlistActive, saveWatchlistActive, checkWatchlist } from '@/components/WatchlistPanel';
+import {
+  WatchlistPanel,
+  WatchlistItem,
+  loadWatchlist,
+  saveWatchlist,
+  loadWatchlistActive,
+  saveWatchlistActive,
+  loadWatchlistSaveToList,
+  saveWatchlistSaveToList,
+  checkWatchlist,
+} from '@/components/WatchlistPanel';
 import { WatchlistAlert } from '@/components/WatchlistAlert';
 import { 
   addResi, 
@@ -36,7 +46,7 @@ import {
 import { CourierCategory, COURIER_CATEGORIES } from '@/lib/courierCategories';
 import { soundManager } from '@/lib/soundManager';
 import { exportToExcel } from '@/lib/excelExport';
-import { syncToGoogleSheets, getGoogleSheetsUrl, runSyncDiagnostics } from '@/lib/googleSheetsSync';
+import { syncToGoogleSheets, getGoogleSheetsUrl, runSyncDiagnostics, fetchSheetDataByDate } from '@/lib/googleSheetsSync';
 import { printReport } from '@/lib/printUtils';
 import { useToast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
@@ -44,7 +54,7 @@ import { useScanQueue } from '@/hooks/useScanQueue';
 import { useGlobalScanCapture } from '@/hooks/useGlobalScanCapture';
 import { Progress } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
-import { FlaskConical, UploadCloud } from 'lucide-react';
+import { FlaskConical, UploadCloud, CalendarDays, ArrowLeft, RefreshCw, AlertTriangle } from 'lucide-react';
 
 
 
@@ -67,19 +77,29 @@ const Index = () => {
   // === Watchlist state ===
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>(() => loadWatchlist());
   const [watchlistActive, setWatchlistActive] = useState(() => loadWatchlistActive());
+  const [watchlistSaveToList, setWatchlistSaveToList] = useState(() => loadWatchlistSaveToList());
   const [watchlistAlertResi, setWatchlistAlertResi] = useState<string | null>(null);
+  const [watchlistAlertSavedToList, setWatchlistAlertSavedToList] = useState(true);
   const watchlistRef = useRef(watchlist);
   const watchlistActiveRef = useRef(watchlistActive);
+  const watchlistSaveToListRef = useRef(watchlistSaveToList);
   // Resi watchlist yang alert-nya sedang tampil. Selama tidak null → SEMUA scan dikunci.
   // Pakai ref (update synchronous) agar scan beruntun dari antrean langsung ikut terblokir.
   const watchlistAlertRef = useRef<string | null>(null);
 
   // === Search state ===
+  const [searchTerms, setSearchTerms] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
 
   // === Delete Confirmation Dialog state (1 resi atau beberapa resi sekaligus) ===
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
+
+  // === Archive / Sheet Date View Mode (tarik data dari Google Sheets per tanggal) ===
+  const [viewingSheetDate, setViewingSheetDate] = useState<string | null>(null);
+  const [sheetViewRecords, setSheetViewRecords] = useState<ResiRecord[]>([]);
+  const [isFetchingSheetDate, setIsFetchingSheetDate] = useState(false);
+  const [pendingJumpDate, setPendingJumpDate] = useState<string | null>(null);
 
   const { toast } = useToast();
 
@@ -98,6 +118,11 @@ const Index = () => {
     watchlistActiveRef.current = watchlistActive;
     saveWatchlistActive(watchlistActive);
   }, [watchlistActive]);
+
+  useEffect(() => {
+    watchlistSaveToListRef.current = watchlistSaveToList;
+    saveWatchlistSaveToList(watchlistSaveToList);
+  }, [watchlistSaveToList]);
 
   // Load data on mount
   useEffect(() => {
@@ -163,43 +188,86 @@ const Index = () => {
     });
   }, [toast]);
 
+  const handleToggleWatchlistSaveToList = useCallback(() => {
+    setWatchlistSaveToList((prev) => {
+      const next = !prev;
+      toast({
+        title: next ? 'Watchlist: Masuk ke List Scan' : 'Watchlist: Deteksi Saja',
+        description: next
+          ? 'Resi watchlist yang terdeteksi akan menyalakan alarm & masuk ke list scan'
+          : 'Resi watchlist hanya menyalakan alarm tanpa masuk ke list scan',
+      });
+      return next;
+    });
+  }, [toast]);
+
   const handleDismissWatchlistAlert = useCallback(() => {
     watchlistAlertRef.current = null;
     soundManager.stopSiren();
     setWatchlistAlertResi(null);
   }, []);
 
+  // Data aktif yang ditampilkan: jika sedang di Mode Arsip Sheet gunakan sheetViewRecords,
+  // jika normal gunakan records lokal hari ini.
+  const activeRecords = useMemo(() => {
+    return viewingSheetDate ? sheetViewRecords : records;
+  }, [viewingSheetDate, sheetViewRecords, records]);
+
+  // Jumlah resi lokal yang belum tersync ke Google Sheets
+  const unsyncedCount = useMemo(() => {
+    return records.filter((r) => !r.syncedToSheet).length;
+  }, [records]);
+
   // Filter records by category
   const filteredRecords = useMemo(() => {
-    return records.filter(r => r.category === activeCategory);
-  }, [records, activeCategory]);
+    return activeRecords.filter(r => r.category === activeCategory);
+  }, [activeRecords, activeCategory]);
 
-  // Filter records based on search query & scope
+  // Gabungkan semua chip pencarian + teks yang sedang diketik
+  const allSearchQueries = useMemo(() => {
+    const set = new Set<string>(searchTerms);
+    const live = searchQuery.trim().toUpperCase();
+    if (live) set.add(live);
+    return Array.from(set);
+  }, [searchTerms, searchQuery]);
+
+  // Filter records based on search queries & scope
   const displayedRecords = useMemo(() => {
-    if (!searchQuery.trim()) {
+    if (allSearchQueries.length === 0) {
       return filteredRecords;
     }
-    const normalized = searchQuery.trim().toUpperCase();
-    return records.filter((r) => {
-      const matches = r.resi.toUpperCase().includes(normalized);
+    return activeRecords.filter((r) => {
+      const upper = r.resi.toUpperCase();
+      const matches = allSearchQueries.some((q) => upper.includes(q));
       if (searchScope === 'current') {
         return matches && r.category === activeCategory;
       }
       return matches;
     });
-  }, [records, filteredRecords, activeCategory, searchQuery, searchScope]);
+  }, [activeRecords, filteredRecords, activeCategory, allSearchQueries, searchScope]);
 
-  // Category counts
+  // Category counts (mengikuti mode aktif: lokal atau arsip sheet)
   const categoryCounts = useMemo(() => {
     const counts: Record<CourierCategory, number> = {} as Record<CourierCategory, number>;
     for (const category of COURIER_CATEGORIES) {
       counts[category.id] = 0;
     }
-    for (const record of records) {
+    for (const record of activeRecords) {
       counts[record.category] = (counts[record.category] || 0) + 1;
     }
     return counts;
-  }, [records]);
+  }, [activeRecords]);
+
+  // Stats aktif untuk StatsCard
+  const activeStats = useMemo(() => {
+    if (!viewingSheetDate) return stats;
+    const duplicates = sheetViewRecords.filter((r) => r.isDuplicate).length;
+    return {
+      total: sheetViewRecords.length,
+      duplicates,
+      byCategory: categoryCounts,
+    };
+  }, [viewingSheetDate, stats, sheetViewRecords, categoryCounts]);
 
   const processScan = useCallback(async (resi: string): Promise<boolean> => {
     // === WATCHLIST LOCK ===
@@ -228,6 +296,37 @@ const Index = () => {
     }
 
     try {
+      const trimmedResi = resi.trim().toUpperCase();
+
+      // === WATCHLIST CHECK (MODE DETEKSI SAJA — TIDAK MASUK LIST) ===
+      // Jika opsi "Masuk ke List Scan" dimatikan, cek watchlist SEBELUM addResi
+      // agar resi langsung memicu alarm tanpa masuk ke tabel/database scan.
+      if (
+        watchlistActiveRef.current &&
+        watchlistRef.current.length > 0 &&
+        !watchlistSaveToListRef.current
+      ) {
+        const watchlistMatch = checkWatchlist(trimmedResi, watchlistRef.current);
+        if (watchlistMatch) {
+          watchlistAlertRef.current = trimmedResi;
+          setWatchlistAlertSavedToList(false);
+          soundManager.playWatchlistSiren();
+          setWatchlistAlertResi(trimmedResi);
+
+          setWatchlist(prev =>
+            prev.map(item =>
+              item.resi === trimmedResi
+                ? { ...item, found: true, foundAt: Date.now() }
+                : item
+            )
+          );
+
+          setLastResult({ success: true, isDuplicate: true });
+          setTimeout(() => setLastResult(null), 3000);
+          return false;
+        }
+      }
+
       const result = await addResi(resi, activeCategoryRef.current);
       
       if (result.isWrongCategory) {
@@ -256,15 +355,15 @@ const Index = () => {
         },
       }));
       
-      // === WATCHLIST CHECK ===
+      // === WATCHLIST CHECK (MODE MASUK KE LIST SCAN) ===
       // Cek apakah resi yang baru discan ada di watchlist
       // Ini dilakukan SEBELUM suara duplikat agar siren menang (prioritas lebih tinggi)
-      const trimmedResi = resi.trim().toUpperCase();
       if (watchlistActiveRef.current && watchlistRef.current.length > 0) {
         const watchlistMatch = checkWatchlist(trimmedResi, watchlistRef.current);
         if (watchlistMatch) {
           // 🚨 MATCH! Bunyikan siren dan tampilkan alert besar
           watchlistAlertRef.current = trimmedResi; // 🔒 kunci semua scan berikutnya
+          setWatchlistAlertSavedToList(true);
           soundManager.playWatchlistSiren();
           setWatchlistAlertResi(trimmedResi);
           
@@ -317,7 +416,7 @@ const Index = () => {
   // Global keyboard capture for barcode scanner (works even when input not focused)
   useGlobalScanCapture({
     onScan: addToQueue,
-    enabled: !isLoading,
+    enabled: !isLoading && !viewingSheetDate,
     minLength: 5,
     maxGapMs: 50,
   });
@@ -493,13 +592,15 @@ const Index = () => {
     }
   }, [activeCategory, toast, loadData]);
 
-  // Handle export to Excel
+  // Handle export to Excel (mengikuti data yang sedang tampil: lokal atau arsip sheet)
   const handleExportExcel = useCallback(async () => {
     try {
-      await exportToExcel(records);
+      await exportToExcel(activeRecords);
       toast({
         title: "Export Berhasil",
-        description: "File Excel telah diunduh",
+        description: viewingSheetDate
+          ? `File Excel data sheet tanggal ${viewingSheetDate} telah diunduh`
+          : "File Excel telah diunduh",
       });
     } catch (error) {
       console.error('Error exporting:', error);
@@ -509,17 +610,17 @@ const Index = () => {
         variant: "destructive",
       });
     }
-  }, [records, toast]);
+  }, [activeRecords, viewingSheetDate, toast]);
 
   // Handle sync to Google Sheets
-  const runGoogleSheetsSync = useCallback(async (mode: 'normal' | 'force') => {
+  const runGoogleSheetsSync = useCallback(async (mode: 'normal' | 'force'): Promise<boolean> => {
     // ✅ Guard: cegah double-sync. Ref update synchronous, tidak perlu tunggu re-render.
     if (syncInProgressRef.current) {
       toast({
         title: '⏳ Sync Sedang Berjalan',
         description: 'Tunggu proses sync selesai sebelum menjalankan sync lagi.',
       });
-      return;
+      return false;
     }
     syncInProgressRef.current = true;
     setIsLoading(true);
@@ -544,7 +645,7 @@ const Index = () => {
         });
         setIsLoading(false);
         setSyncProgress(null);
-        return;
+        return true;
       }
 
       const targetRecords = force ? records : unsyncedRecords;
@@ -589,12 +690,14 @@ const Index = () => {
             </ToastAction>
           ),
         });
+        return true;
       } else {
         toast({
           title: '❌ Sync Gagal',
           description: result.message,
           variant: 'destructive',
         });
+        return false;
       }
     } catch (error) {
       console.error('Error syncing:', error);
@@ -603,12 +706,67 @@ const Index = () => {
         description: error instanceof Error ? error.message : 'Terjadi kesalahan saat sync',
         variant: 'destructive',
       });
+      return false;
     } finally {
       syncInProgressRef.current = false; // ✅ Selalu reset lock di finally
       setIsLoading(false);
       setSyncProgress(null);
     }
   }, [records, toast]);
+
+  // Tarik data tanggal tertentu dari Google Sheets
+  const loadSheetDataForDate = useCallback(async (dateKey: string) => {
+    setIsFetchingSheetDate(true);
+    try {
+      const res = await fetchSheetDataByDate(dateKey);
+      if (!res.success) {
+        toast({
+          title: '❌ Gagal Tarik Data Sheet',
+          description: res.error || 'Tidak dapat mengambil data tanggal tersebut',
+          variant: 'destructive',
+        });
+        return;
+      }
+      setSheetViewRecords(res.records);
+      setViewingSheetDate(dateKey);
+      toast({
+        title: `📅 Data Sheet ${dateKey}`,
+        description: res.records.length > 0
+          ? `Berhasil memuat ${res.records.length} resi dari Google Sheets`
+          : `Tidak ada data resi pada tanggal ${dateKey} di Google Sheets`,
+      });
+    } finally {
+      setIsFetchingSheetDate(false);
+    }
+  }, [toast]);
+
+  // Dipanggil saat user memilih tanggal di date picker
+  const handleSelectArchiveDate = useCallback((dateKey: string) => {
+    if (!dateKey) return;
+    // Jika masih ada data lokal yang belum tersync, peringatkan user dulu!
+    if (!viewingSheetDate && unsyncedCount > 0) {
+      setPendingJumpDate(dateKey);
+      return;
+    }
+    loadSheetDataForDate(dateKey);
+  }, [viewingSheetDate, unsyncedCount, loadSheetDataForDate]);
+
+  // Keluar dari mode arsip, kembali ke data scan hari ini
+  const handleExitArchiveMode = useCallback(() => {
+    setViewingSheetDate(null);
+    setSheetViewRecords([]);
+  }, []);
+
+  // Sync dulu lalu buka tanggal yang dipilih dari dialog peringatan
+  const handleSyncThenOpenDate = useCallback(async () => {
+    if (!pendingJumpDate) return;
+    const targetDate = pendingJumpDate;
+    setPendingJumpDate(null);
+    const ok = await runGoogleSheetsSync('normal');
+    if (ok) {
+      await loadSheetDataForDate(targetDate);
+    }
+  }, [pendingJumpDate, runGoogleSheetsSync, loadSheetDataForDate]);
 
   const handleSyncGoogleSheets = useCallback(async () => {
     await runGoogleSheetsSync('normal');
@@ -785,7 +943,27 @@ const Index = () => {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+              {/* Date Picker: Tarik Data dari Google Sheets per Tanggal */}
+              <div className="flex items-center gap-1.5 rounded-md border border-[hsl(var(--ink-foreground)/0.25)] bg-[hsl(var(--ink-foreground)/0.08)] px-2 py-1">
+                <CalendarDays className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span className="hidden md:inline text-[11px] font-medium text-[hsl(var(--ink-foreground)/0.8)]">
+                  Arsip Sheet:
+                </span>
+                <input
+                  type="date"
+                  value={viewingSheetDate || ''}
+                  max={new Date().toISOString().split('T')[0]}
+                  disabled={isFetchingSheetDate || isLoading}
+                  onChange={(e) => handleSelectArchiveDate(e.target.value)}
+                  className="bg-transparent text-xs font-mono text-[hsl(var(--ink-foreground))] focus:outline-none cursor-pointer [color-scheme:dark]"
+                  title="Pilih tanggal untuk menarik data dari Google Sheets"
+                />
+                {isFetchingSheetDate && (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+                )}
+              </div>
+
               <ActionButtons
                 onExportExcel={handleExportExcel}
                 onSyncGoogleSheets={handleSyncGoogleSheets}
@@ -796,8 +974,8 @@ const Index = () => {
                 onPrintReport={handlePrintReport}
                 onExportJSON={handleExportJSON}
                 onImportJSON={handleImportJSON}
-                duplicateCount={stats.duplicates}
-                isLoading={isLoading}
+                duplicateCount={activeStats.duplicates}
+                isLoading={isLoading || isFetchingSheetDate}
                 activeCategoryName={COURIER_CATEGORIES.find(c => c.id === activeCategory)?.name || 'Aktif'}
                 onResetCategory={handleResetCategory}
               />
@@ -850,6 +1028,46 @@ const Index = () => {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-h-0 container max-w-7xl mx-auto px-3 sm:px-4 pt-4 sm:pt-5 pb-4 sm:pb-5">
+        {/* Banner Mode Arsip Google Sheets */}
+        {viewingSheetDate && (
+          <div className="shrink-0 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-amber-500/60 bg-amber-500/10 px-3.5 py-2.5 text-xs sm:text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <CalendarDays className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-semibold text-foreground">
+                Mode Lihat Arsip Google Sheets — Tanggal:{' '}
+                <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                  {viewingSheetDate}
+                </span>
+              </span>
+              <span className="text-muted-foreground font-mono text-xs">
+                ({sheetViewRecords.length} resi)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => loadSheetDataForDate(viewingSheetDate)}
+                disabled={isFetchingSheetDate}
+                className="h-7 px-2.5 text-xs gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isFetchingSheetDate ? 'animate-spin' : ''}`} />
+                Muat Ulang
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleExitArchiveMode}
+                className="h-7 px-3 text-xs gap-1.5 font-semibold"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Kembali ke Scan Hari Ini
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Category Tabs - Full Width at Top */}
         <div className="shrink-0 mb-3 sm:mb-4">
           <CategoryTabs
@@ -865,7 +1083,7 @@ const Index = () => {
             <ScanInput
               onScan={handleScan}
               onBulkUpload={handleBulkUpload}
-              disabled={isLoading}
+              disabled={isLoading || Boolean(viewingSheetDate)}
               lastResult={lastResult}
               activeCategory={activeCategory}
               queueLength={queueLength}
@@ -887,8 +1105,8 @@ const Index = () => {
             )}
             
             <StatsCard
-              total={stats.total}
-              duplicates={stats.duplicates}
+              total={activeStats.total}
+              duplicates={activeStats.duplicates}
               byCategory={categoryCounts}
             />
 
@@ -900,35 +1118,91 @@ const Index = () => {
               onClearWatchlist={handleClearWatchlist}
               onToggleWatchlist={handleToggleWatchlist}
               isActive={watchlistActive}
+              saveToList={watchlistSaveToList}
+              onToggleSaveToList={handleToggleWatchlistSaveToList}
             />
           </div>
 
           {/* Right Column - Data Table & Search */}
           <div className="lg:col-span-8 flex flex-col min-h-0 gap-2.5">
             <SearchResi
-              records={records}
+              records={activeRecords}
+              searchTerms={searchTerms}
+              onSearchTermsChange={setSearchTerms}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               searchScope={searchScope}
               onScopeChange={setSearchScope}
               activeCategory={activeCategory}
               onJumpToCategory={setActiveCategory}
-              onDeleteSingle={handleRequestDelete}
+              onDeleteSingle={viewingSheetDate ? undefined : handleRequestDelete}
+              onDeleteMultiple={viewingSheetDate ? undefined : handleRequestDeleteMultiple}
             />
 
             <div className="flex-1 min-h-0">
               <ResiTable
                 records={displayedRecords}
-                onDelete={handleRequestDelete}
-                onDeleteMultiple={handleRequestDeleteMultiple}
-                showCategory={searchScope === 'all' && searchQuery.trim().length > 0}
+                onDelete={
+                  viewingSheetDate
+                    ? () =>
+                        toast({
+                          title: 'Mode Arsip (Read-Only)',
+                          description: 'Kembali ke Scan Hari Ini untuk menghapus data lokal.',
+                        })
+                    : handleRequestDelete
+                }
+                onDeleteMultiple={viewingSheetDate ? undefined : handleRequestDeleteMultiple}
+                showCategory={searchScope === 'all' && allSearchQueries.length > 0}
                 searchQuery={searchQuery}
-                onClearSearch={() => setSearchQuery('')}
+                searchQueries={allSearchQueries}
+                onClearSearch={() => {
+                  setSearchQuery('');
+                  setSearchTerms([]);
+                }}
               />
             </div>
           </div>
         </div>
       </main>
+
+      {/* Peringatan Sync Dulu Sebelum Loncat ke Tanggal Sheet Tertentu */}
+      <AlertDialog
+        open={pendingJumpDate !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingJumpDate(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              Ada {unsyncedCount} Resi Belum Tersync!
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Masih ada <b>{unsyncedCount} resi</b> di sesi scan hari ini yang belum dikirim ke Google Sheets.
+              Sebaiknya lakukan <b>Sync</b> terlebih dahulu sebelum membuka data arsip tanggal{' '}
+              <span className="font-mono font-bold text-foreground">{pendingJumpDate}</span>.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+            <AlertDialogCancel>Batal</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                const target = pendingJumpDate;
+                setPendingJumpDate(null);
+                if (target) loadSheetDataForDate(target);
+              }}
+            >
+              Tetap Buka Tanpa Sync
+            </Button>
+            <AlertDialogAction onClick={handleSyncThenOpenDate}>
+              Sync Dulu &amp; Buka Tanggal
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete Confirmation Dialog (Single & Multiple Resi) */}
       <AlertDialog
@@ -1000,6 +1274,7 @@ const Index = () => {
         <WatchlistAlert
           resi={watchlistAlertResi}
           onDismiss={handleDismissWatchlistAlert}
+          savedToList={watchlistAlertSavedToList}
         />
       )}
     </div>

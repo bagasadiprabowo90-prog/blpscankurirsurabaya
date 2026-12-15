@@ -14,6 +14,7 @@ interface ResiTableProps {
   onDeleteMultiple?: (ids: string[]) => void;
   showCategory?: boolean;
   searchQuery?: string;
+  searchQueries?: string[];
   onClearSearch?: () => void;
 }
 
@@ -23,8 +24,10 @@ export function ResiTable({
   onDeleteMultiple,
   showCategory = true,
   searchQuery = '',
+  searchQueries = [],
   onClearSearch,
 }: ResiTableProps) {
+  const hasSearch = searchQueries.length > 0 || searchQuery.trim().length > 0;
   const parentRef = useRef<HTMLDivElement>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -193,7 +196,7 @@ export function ResiTable({
         className="overflow-y-auto flex-1 min-h-0 relative"
       >
         {records.length === 0 ? (
-          searchQuery?.trim() ? (
+          hasSearch ? (
             <div className="flex flex-col items-center justify-center h-full px-6 text-center text-muted-foreground">
               <Search className="w-14 h-14 mb-3 opacity-30 text-muted-foreground" />
               <p className="font-display uppercase tracking-wide text-xl font-bold text-foreground">
@@ -201,7 +204,11 @@ export function ResiTable({
               </p>
               <p className="mt-1 font-mono text-sm max-w-md">
                 Tidak ada resi yang cocok dengan pencarian{' '}
-                <span className="font-semibold text-foreground">"{searchQuery}"</span>
+                <span className="font-semibold text-foreground">
+                  {searchQueries.length > 1
+                    ? `${searchQueries.length} resi`
+                    : `"${searchQueries[0] || searchQuery}"`}
+                </span>
               </p>
               {onClearSearch && (
                 <Button
@@ -267,7 +274,7 @@ export function ResiTable({
                       />
                       <span className="text-xs text-muted-foreground font-medium">#{record.rowNumber}</span>
                       <span className="font-mono text-sm font-semibold truncate max-w-[180px]">
-                        <HighlightedResi resi={record.resi} query={searchQuery} />
+                        <HighlightedResi resi={record.resi} query={searchQuery} queries={searchQueries} />
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -307,7 +314,7 @@ export function ResiTable({
                     <span>{record.rowNumber}</span>
                   </div>
                   <div className="hidden sm:block col-span-4 font-mono text-sm font-semibold truncate">
-                    <HighlightedResi resi={record.resi} query={searchQuery} />
+                    <HighlightedResi resi={record.resi} query={searchQuery} queries={searchQueries} />
                   </div>
                   {showCategory && (
                     <div className="hidden sm:block col-span-2">

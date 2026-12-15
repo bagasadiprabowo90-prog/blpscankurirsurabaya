@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo } from 'react';
-import { Eye, EyeOff, Trash2, Upload, X, ShieldAlert, AlertTriangle } from 'lucide-react';
+import { Eye, EyeOff, Trash2, Upload, X, ShieldAlert, AlertTriangle, ListPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
 export interface WatchlistItem {
@@ -17,10 +18,13 @@ interface WatchlistPanelProps {
   onClearWatchlist: () => void;
   onToggleWatchlist: () => void;
   isActive: boolean;    // watchlist mode aktif/mati
+  saveToList: boolean;  // apakah resi watchlist yang terdeteksi ikut masuk ke list scan
+  onToggleSaveToList: () => void;
 }
 
 const WATCHLIST_STORAGE_KEY = 'blp-scan-watchlist';
 const WATCHLIST_ACTIVE_KEY = 'blp-scan-watchlist-active';
+const WATCHLIST_SAVE_TO_LIST_KEY = 'blp-scan-watchlist-save-to-list';
 
 /**
  * Load watchlist from localStorage.
@@ -56,6 +60,21 @@ export function saveWatchlistActive(active: boolean): void {
 }
 
 /**
+ * Load whether detected watchlist resi should be saved to scan list (default: true).
+ */
+export function loadWatchlistSaveToList(): boolean {
+  const stored = localStorage.getItem(WATCHLIST_SAVE_TO_LIST_KEY);
+  return stored === null ? true : stored === 'true';
+}
+
+/**
+ * Save whether detected watchlist resi should be saved to scan list.
+ */
+export function saveWatchlistSaveToList(save: boolean): void {
+  localStorage.setItem(WATCHLIST_SAVE_TO_LIST_KEY, save ? 'true' : 'false');
+}
+
+/**
  * Check if a resi is in the watchlist. Returns the matching item or null.
  */
 export function checkWatchlist(resi: string, watchlist: WatchlistItem[]): WatchlistItem | null {
@@ -70,6 +89,8 @@ export function WatchlistPanel({
   onClearWatchlist,
   onToggleWatchlist,
   isActive,
+  saveToList,
+  onToggleSaveToList,
 }: WatchlistPanelProps) {
   const [bulkInput, setBulkInput] = useState('');
   const [showInput, setShowInput] = useState(false);
@@ -162,6 +183,31 @@ export function WatchlistPanel({
 
       {/* Content */}
       <div className="px-4 py-3 space-y-2.5">
+        {/* Opsi: Masuk ke List Scan atau Deteksi Saja */}
+        <label
+          htmlFor="watchlist-save-to-list"
+          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ListPlus className={cn('w-3.5 h-3.5 shrink-0', saveToList ? 'text-primary' : 'text-muted-foreground')} />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold leading-tight text-foreground">
+                Masuk ke List Scan
+              </p>
+              <p className="text-[10px] text-muted-foreground leading-tight mt-0.5">
+                {saveToList
+                  ? 'Terdeteksi + otomatis masuk daftar scan'
+                  : 'Deteksi & alarm saja (tidak masuk list)'}
+              </p>
+            </div>
+          </div>
+          <Switch
+            id="watchlist-save-to-list"
+            checked={saveToList}
+            onCheckedChange={onToggleSaveToList}
+          />
+        </label>
+
         {/* Add resi button or input */}
         {showInput ? (
           <div className="space-y-2">

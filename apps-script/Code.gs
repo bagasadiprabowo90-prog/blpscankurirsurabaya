@@ -1,6 +1,10 @@
 /**
  * RESI SCANNER - GOOGLE APPS SCRIPT
- * Version 3.9 - Fix data "loncat" ke bawah karena catatan di kolom E dst
+ * Version 4.0 - Tambah getDataByDate (Tarik Data Sheet per Tanggal ke Aplikasi)
+ *
+ * CHANGELOG v4.0:
+ * - NEW: doGet handle action=getDataByDate&date=YYYY-MM-DD untuk menarik data
+ *        dari Google Sheets ke aplikasi berdasarkan tanggal tertentu.
  *
  * CHANGELOG v3.9:
  * - FIX: Baris terakhir dihitung HANYA dari kolom B (Resi) via getLastDataRow(),
@@ -259,7 +263,7 @@ function doPost(e) {
       sorted: shouldSort,
       addedPerSheet: addedPerSheet,
       skippedCategories: skippedCategories,
-      version: '3.9',
+      version: '4.0',
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (error) {
@@ -317,12 +321,77 @@ function doGet(e) {
     }
   }
 
+  // Handle action=getDataByDate&date=YYYY-MM-DD untuk menarik data tanggal tertentu ke aplikasi
+  if (action === 'getDataByDate') {
+    try {
+      const targetDate = (e && e.parameter && e.parameter.date ? e.parameter.date : '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        return ContentService.createTextOutput(JSON.stringify({
+          success: false,
+          error: 'Parameter date harus berformat YYYY-MM-DD',
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+      const recordsBySheet = {};
+      let totalCount = 0;
+
+      for (const categoryName of ALLOWED_CATEGORIES) {
+        const sheet = ss.getSheetByName(categoryName);
+        if (!sheet) {
+          recordsBySheet[categoryName] = [];
+          continue;
+        }
+        const lastRow = getLastDataRow(sheet);
+        if (lastRow <= 1) {
+          recordsBySheet[categoryName] = [];
+          continue;
+        }
+
+        const values = sheet.getRange(2, 1, lastRow - 1, 4).getValues();
+        const matched = [];
+        for (const row of values) {
+          const resiRaw = row[1];
+          if (!resiRaw || resiRaw.toString().trim() === '') continue;
+
+          const rowDateKey = getDateKeyFromScanTime(row[2]);
+          if (rowDateKey !== targetDate) continue;
+
+          const ts = parseWaktuScan(row[2]);
+          matched.push({
+            no: parseInt(row[0]) || 0,
+            resi: resiRaw.toString().trim().toUpperCase(),
+            timestamp: ts || 0,
+            status: (row[3] || 'OK').toString().trim(),
+          });
+        }
+
+        recordsBySheet[categoryName] = matched;
+        totalCount += matched.length;
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        date: targetDate,
+        records: recordsBySheet,
+        totalCount: totalCount,
+        version: '4.0',
+      })).setMimeType(ContentService.MimeType.JSON);
+
+    } catch (error) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: false,
+        error: error.message
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
+
   // Default GET response
   return ContentService.createTextOutput(JSON.stringify({
     success: true,
-    message: 'Resi Scanner API v3.9 - Last row by Resi column',
+    message: 'Resi Scanner API v4.0 - Archive Pull by Date',
     allowedCategories: Array.from(ALLOWED_CATEGORIES),
-    version: '3.9'
+    version: '4.0'
   })).setMimeType(ContentService.MimeType.JSON);
 }
 
