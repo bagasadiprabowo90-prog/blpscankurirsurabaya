@@ -43,7 +43,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { CourierCategory, COURIER_CATEGORIES } from '@/lib/courierCategories';
+import { CourierCategory, COURIER_CATEGORIES, tryDetectCategory, getCategoryConfig } from '@/lib/courierCategories';
 import { soundManager } from '@/lib/soundManager';
 import { exportToExcel } from '@/lib/excelExport';
 import { syncToGoogleSheets, getGoogleSheetsUrl, runSyncDiagnostics, fetchSheetDataByDate } from '@/lib/googleSheetsSync';
@@ -100,6 +100,8 @@ const Index = () => {
   const [sheetViewRecords, setSheetViewRecords] = useState<ResiRecord[]>([]);
   const [isFetchingSheetDate, setIsFetchingSheetDate] = useState(false);
   const [pendingJumpDate, setPendingJumpDate] = useState<string | null>(null);
+  const viewingSheetDateRef = useRef(viewingSheetDate);
+  const sheetViewRecordsRef = useRef(sheetViewRecords);
 
   const { toast } = useToast();
 
@@ -107,6 +109,14 @@ const Index = () => {
   useEffect(() => {
     activeCategoryRef.current = activeCategory;
   }, [activeCategory]);
+
+  useEffect(() => {
+    viewingSheetDateRef.current = viewingSheetDate;
+  }, [viewingSheetDate]);
+
+  useEffect(() => {
+    sheetViewRecordsRef.current = sheetViewRecords;
+  }, [sheetViewRecords]);
 
   // Keep watchlist refs in sync for use in processScan callback
   useEffect(() => {
@@ -218,6 +228,11 @@ const Index = () => {
     return records.filter((r) => !r.syncedToSheet).length;
   }, [records]);
 
+  // Jumlah resi susulan di Mode Arsip yang belum di-sync ke Google Sheets
+  const unsyncedArchiveCount = useMemo(() => {
+    return sheetViewRecords.filter((r) => !r.syncedToSheet).length;
+  }, [sheetViewRecords]);
+
   // Filter records by category
   const filteredRecords = useMemo(() => {
     return activeRecords.filter(r => r.category === activeCategory);
@@ -293,6 +308,98 @@ const Index = () => {
         });
       }
       return false;
+    }
+
+    // === MODE ARSIP: TAMBAH RESI SUSULAN KE TANGGAL ARSIP ===
+    const archiveDate = viewingSheetDateRef.current;
+    if (archiveDate) {
+      const trimmed = resi.trim().toUpperCase();
+      if (!trimmed) return false;
+
+      const currentTab = activeCategoryRef.current;
+      const detected = tryDetectCategory(trimmed);
+      const isAntarajaInstanConflict =
+        currentTab === 'instan-sameday' && detected === 'anteraja';
+
+      if (currentTab && detected && detected !== currentTab && !isAntarajaInstanConflict) {
+        soundManager.playReject();
+        toast({
+          title: 'Salah Tab!',
+          description: `Resi ini milik ${detected.toUpperCase()}, bukan ${currentTab.toUpperCase()}`,
+          variant: 'destructive',
+        });
+        setLastResult({ success: false, isDuplicate: true });
+        setTimeout(() => setLastResult(null), 1500);
+        return false;
+      }
+
+      if (currentTab && detected === null) {
+        const forcedConfig = getCategoryConfig(currentTab);
+        const isStrictTab = forcedConfig.requiresPrefix || forcedConfig.digitsOnly;
+        if (isStrictTab && currentTab !== 'spare') {
+          soundManager.playReject();
+          toast({
+            title: 'Format Resi Tidak Cocok!',
+            description: `Resi ${trimmed} tidak sesuai format tab ${forcedConfig.name}`,
+            variant: 'destructive',
+          });
+          setLastResult({ success: false, isDuplicate: true });
+          setTimeout(() => setLastResult(null), 1500);
+          return false;
+        }
+      }
+
+      const category: CourierCategory = isAntarajaInstanConflict
+        ? currentTab
+        : (detected || currentTab || 'spare');
+
+      // Cek apakah resi sudah ada di sheet pada tanggal arsip ini
+      const existingInArchive = sheetViewRecordsRef.current.find(
+        (r) => r.resi.toUpperCase() === trimmed
+      );
+      if (existingInArchive) {
+        soundManager.playDuplicateAlert();
+        toast({
+          title: 'Resi Sudah Ada di Tanggal Ini',
+          description: `${trimmed} sudah tercatat di ${archiveDate} (Tab ${getCategoryConfig(existingInArchive.category).shortName} #${existingInArchive.rowNumber})`,
+          variant: 'destructive',
+        });
+        setLastResult({ success: true, isDuplicate: true });
+        setTimeout(() => setLastResult(null), 1500);
+        return false;
+      }
+
+      // Hitung nomor urut lanjutan & timestamp di akhir tanggal arsip tersebut
+      const sameCategoryRows = sheetViewRecordsRef.current.filter((r) => r.category === category);
+      const maxNo = sameCategoryRows.reduce((max, r) => Math.max(max, r.rowNumber || 0), 0);
+      const [y, m, d] = archiveDate.split('-').map(Number);
+      const defaultMidDay = new Date(y, m - 1, d, 12, 0, 0).getTime();
+      const endOfDay = new Date(y, m - 1, d, 23, 59, 59).getTime();
+      const maxTs = sameCategoryRows.reduce((max, r) => Math.max(max, r.timestamp || 0), 0);
+      const ts = maxTs > 0 ? Math.min(endOfDay, maxTs + 1000) : defaultMidDay;
+
+      const newRecord: ResiRecord = {
+        id: `susulan-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        resi: trimmed,
+        category,
+        timestamp: ts,
+        isDuplicate: false,
+        rowNumber: maxNo + 1,
+        syncedToSheet: false,
+      };
+
+      const nextList = [...sheetViewRecordsRef.current, newRecord];
+      sheetViewRecordsRef.current = nextList;
+      setSheetViewRecords(nextList);
+
+      soundManager.playSuccess();
+      setLastResult({ success: true, isDuplicate: false });
+      setTimeout(() => setLastResult(null), 1500);
+      toast({
+        title: `Resi Susulan #${newRecord.rowNumber} Ditambahkan`,
+        description: `${trimmed} siap di-sync ke Sheet tanggal ${archiveDate}`,
+      });
+      return true;
     }
 
     try {
@@ -416,7 +523,7 @@ const Index = () => {
   // Global keyboard capture for barcode scanner (works even when input not focused)
   useGlobalScanCapture({
     onScan: addToQueue,
-    enabled: !isLoading && !viewingSheetDate,
+    enabled: !isLoading && !isFetchingSheetDate,
     minLength: 5,
     maxGapMs: 50,
   });
@@ -435,6 +542,21 @@ const Index = () => {
         description: `Selesaikan dulu paket watchlist ${watchlistAlertRef.current}.`,
         variant: 'destructive',
       });
+      return;
+    }
+    // Jika sedang di Mode Arsip, proses satu per satu sebagai resi susulan
+    if (viewingSheetDate) {
+      let added = 0;
+      for (const item of resiList) {
+        const ok = await processScan(item);
+        if (ok) added++;
+      }
+      if (added > 0) {
+        toast({
+          title: 'Resi Susulan Ditambahkan',
+          description: `${added} resi siap di-sync ke tanggal ${viewingSheetDate}`,
+        });
+      }
       return;
     }
     setIsLoading(true);
@@ -629,28 +751,39 @@ const Index = () => {
 
     try {
       const force = mode === 'force';
-      const unsyncedRecords = records.filter(r => !r.syncedToSheet);
+      const inArchiveMode = Boolean(viewingSheetDate);
+      const sourceRecords = inArchiveMode ? sheetViewRecords : records;
+      const unsyncedRecords = sourceRecords.filter(r => !r.syncedToSheet);
 
-      // Kalau semua sudah ditandai synced tapi sheet masih kosong, offer force sync
+      // Kalau semua sudah ditandai synced
       if (!force && unsyncedRecords.length === 0) {
-        toast({
-          title: 'Semua sudah tersinkron',
-          description:
-            'Semua data sudah ditandai synced. Jika Google Sheets masih kosong, klik "Sync Ulang" untuk kirim ulang semua data.',
-          action: (
-            <ToastAction altText="Sync ulang semua" onClick={() => runGoogleSheetsSync('force')}>
-              Sync Ulang Semua
-            </ToastAction>
-          ),
-        });
+        if (inArchiveMode) {
+          toast({
+            title: 'Semua Resi Susulan Tersync',
+            description: `Tidak ada resi susulan baru untuk tanggal ${viewingSheetDate}.`,
+          });
+        } else {
+          toast({
+            title: 'Semua sudah tersinkron',
+            description:
+              'Semua data sudah ditandai synced. Jika Google Sheets masih kosong, klik "Sync Ulang" untuk kirim ulang semua data.',
+            action: (
+              <ToastAction altText="Sync ulang semua" onClick={() => runGoogleSheetsSync('force')}>
+                Sync Ulang Semua
+              </ToastAction>
+            ),
+          });
+        }
         setIsLoading(false);
         setSyncProgress(null);
         return true;
       }
 
-      const targetRecords = force ? records : unsyncedRecords;
+      const targetRecords = inArchiveMode
+        ? unsyncedRecords
+        : (force ? records : unsyncedRecords);
 
-      console.log(`[Index] Sync mode: ${mode}, targetRecords: ${targetRecords.length}`);
+      console.log(`[Index] Sync mode: ${mode} (archive=${inArchiveMode}), targetRecords: ${targetRecords.length}`);
       const categoryCount = targetRecords.reduce((acc, r) => {
         acc[r.category] = (acc[r.category] || 0) + 1;
         return acc;
@@ -662,14 +795,22 @@ const Index = () => {
         (synced, total) => {
           setSyncProgress({ synced, total, startTime });
         },
-        { force }
+        { force: inArchiveMode ? false : force }
       );
 
       // Mark as synced jika berhasil (cek success, tidak tergantung syncedCount > 0)
       if (result.success && targetRecords.length > 0) {
         const syncedIds = targetRecords.map(r => r.id);
-        await markAsSynced(syncedIds);
-        setRecords(prev => prev.map(r => (syncedIds.includes(r.id) ? { ...r, syncedToSheet: true } : r)));
+        if (inArchiveMode) {
+          const nextArchive = sheetViewRecords.map(r =>
+            syncedIds.includes(r.id) ? { ...r, syncedToSheet: true } : r
+          );
+          sheetViewRecordsRef.current = nextArchive;
+          setSheetViewRecords(nextArchive);
+        } else {
+          await markAsSynced(syncedIds);
+          setRecords(prev => prev.map(r => (syncedIds.includes(r.id) ? { ...r, syncedToSheet: true } : r)));
+        }
       }
 
       if (result.success) {
@@ -712,7 +853,7 @@ const Index = () => {
       setIsLoading(false);
       setSyncProgress(null);
     }
-  }, [records, toast]);
+  }, [records, sheetViewRecords, viewingSheetDate, toast]);
 
   // Tarik data tanggal tertentu dari Google Sheets
   const loadSheetDataForDate = useCallback(async (dateKey: string) => {
@@ -743,30 +884,59 @@ const Index = () => {
   // Dipanggil saat user memilih tanggal di date picker
   const handleSelectArchiveDate = useCallback((dateKey: string) => {
     if (!dateKey) return;
-    // Jika masih ada data lokal yang belum tersync, peringatkan user dulu!
-    if (!viewingSheetDate && unsyncedCount > 0) {
+    // Jika masih ada data lokal (hari ini) atau resi susulan arsip yang belum tersync, peringatkan dulu!
+    if ((!viewingSheetDate && unsyncedCount > 0) || (viewingSheetDate && unsyncedArchiveCount > 0)) {
       setPendingJumpDate(dateKey);
       return;
     }
     loadSheetDataForDate(dateKey);
-  }, [viewingSheetDate, unsyncedCount, loadSheetDataForDate]);
+  }, [viewingSheetDate, unsyncedCount, unsyncedArchiveCount, loadSheetDataForDate]);
 
   // Keluar dari mode arsip, kembali ke data scan hari ini
   const handleExitArchiveMode = useCallback(() => {
+    if (unsyncedArchiveCount > 0) {
+      setPendingJumpDate('__EXIT__');
+      return;
+    }
     setViewingSheetDate(null);
     setSheetViewRecords([]);
-  }, []);
+  }, [unsyncedArchiveCount]);
 
-  // Sync dulu lalu buka tanggal yang dipilih dari dialog peringatan
+  // Sync dulu lalu buka tanggal / keluar arsip dari dialog peringatan
   const handleSyncThenOpenDate = useCallback(async () => {
     if (!pendingJumpDate) return;
-    const targetDate = pendingJumpDate;
+    const target = pendingJumpDate;
     setPendingJumpDate(null);
     const ok = await runGoogleSheetsSync('normal');
     if (ok) {
-      await loadSheetDataForDate(targetDate);
+      if (target === '__EXIT__') {
+        setViewingSheetDate(null);
+        setSheetViewRecords([]);
+      } else {
+        await loadSheetDataForDate(target);
+      }
     }
   }, [pendingJumpDate, runGoogleSheetsSync, loadSheetDataForDate]);
+
+  // Hapus 1 resi susulan yang belum di-sync di Mode Arsip
+  const handleDeleteArchiveItem = useCallback((id: string) => {
+    const target = sheetViewRecords.find((r) => r.id === id);
+    if (!target) return;
+    if (target.syncedToSheet) {
+      toast({
+        title: 'Sudah Ada di Google Sheets',
+        description: 'Data yang sudah tersimpan di Sheet tidak bisa dihapus dari Mode Arsip. Hapus langsung di Spreadsheet jika perlu.',
+      });
+      return;
+    }
+    const next = sheetViewRecords.filter((r) => r.id !== id);
+    sheetViewRecordsRef.current = next;
+    setSheetViewRecords(next);
+    toast({
+      title: 'Resi Susulan Dihapus',
+      description: `${target.resi} dibatalkan dari daftar susulan`,
+    });
+  }, [sheetViewRecords, toast]);
 
   const handleSyncGoogleSheets = useCallback(async () => {
     await runGoogleSheetsSync('normal');
@@ -1042,8 +1212,25 @@ const Index = () => {
               <span className="text-muted-foreground font-mono text-xs">
                 ({sheetViewRecords.length} resi)
               </span>
+              {unsyncedArchiveCount > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/15 text-primary border border-primary/30">
+                  {unsyncedArchiveCount} susulan belum sync
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
+              {unsyncedArchiveCount > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSyncGoogleSheets}
+                  disabled={isLoading || isFetchingSheetDate}
+                  className="h-7 px-3 text-xs gap-1.5 font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  Sync Resi Susulan ({unsyncedArchiveCount})
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -1083,12 +1270,13 @@ const Index = () => {
             <ScanInput
               onScan={handleScan}
               onBulkUpload={handleBulkUpload}
-              disabled={isLoading || Boolean(viewingSheetDate)}
+              disabled={isLoading || isFetchingSheetDate}
               lastResult={lastResult}
               activeCategory={activeCategory}
               queueLength={queueLength}
               processedCount={processedCount}
               onResetCount={resetCount}
+              archiveDate={viewingSheetDate}
             />
             
             {/* Test Data Button - Only for 'spare' category */}
@@ -1142,15 +1330,7 @@ const Index = () => {
             <div className="flex-1 min-h-0">
               <ResiTable
                 records={displayedRecords}
-                onDelete={
-                  viewingSheetDate
-                    ? () =>
-                        toast({
-                          title: 'Mode Arsip (Read-Only)',
-                          description: 'Kembali ke Scan Hari Ini untuk menghapus data lokal.',
-                        })
-                    : handleRequestDelete
-                }
+                onDelete={viewingSheetDate ? handleDeleteArchiveItem : handleRequestDelete}
                 onDeleteMultiple={viewingSheetDate ? undefined : handleRequestDeleteMultiple}
                 showCategory={searchScope === 'all' && allSearchQueries.length > 0}
                 searchQuery={searchQuery}
@@ -1176,12 +1356,22 @@ const Index = () => {
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              Ada {unsyncedCount} Resi Belum Tersync!
+              Ada {viewingSheetDate ? unsyncedArchiveCount : unsyncedCount} Resi Belum Tersync!
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Masih ada <b>{unsyncedCount} resi</b> di sesi scan hari ini yang belum dikirim ke Google Sheets.
-              Sebaiknya lakukan <b>Sync</b> terlebih dahulu sebelum membuka data arsip tanggal{' '}
-              <span className="font-mono font-bold text-foreground">{pendingJumpDate}</span>.
+              {viewingSheetDate ? (
+                <>
+                  Masih ada <b>{unsyncedArchiveCount} resi susulan</b> di tanggal{' '}
+                  <span className="font-mono font-bold text-foreground">{viewingSheetDate}</span> yang belum
+                  dikirim ke Google Sheets. Jika keluar sekarang tanpa sync, resi susulan tersebut akan hilang.
+                </>
+              ) : (
+                <>
+                  Masih ada <b>{unsyncedCount} resi</b> di sesi scan hari ini yang belum dikirim ke Google Sheets.
+                  Sebaiknya lakukan <b>Sync</b> terlebih dahulu sebelum membuka data arsip tanggal{' '}
+                  <span className="font-mono font-bold text-foreground">{pendingJumpDate}</span>.
+                </>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="flex-col sm:flex-row gap-2">
@@ -1192,13 +1382,18 @@ const Index = () => {
               onClick={() => {
                 const target = pendingJumpDate;
                 setPendingJumpDate(null);
-                if (target) loadSheetDataForDate(target);
+                if (target === '__EXIT__') {
+                  setViewingSheetDate(null);
+                  setSheetViewRecords([]);
+                } else if (target) {
+                  loadSheetDataForDate(target);
+                }
               }}
             >
-              Tetap Buka Tanpa Sync
+              {pendingJumpDate === '__EXIT__' ? 'Keluar Tanpa Sync' : 'Tetap Buka Tanpa Sync'}
             </Button>
             <AlertDialogAction onClick={handleSyncThenOpenDate}>
-              Sync Dulu &amp; Buka Tanggal
+              {pendingJumpDate === '__EXIT__' ? 'Sync Dulu & Kembali' : 'Sync Dulu & Buka Tanggal'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

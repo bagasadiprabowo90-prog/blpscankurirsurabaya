@@ -19,9 +19,10 @@ interface ScanInputProps {
   queueLength?: number;
   processedCount?: number;
   onResetCount?: () => void;
+  archiveDate?: string | null;
 }
 
-export function ScanInput({ onScan, onBulkUpload, disabled, lastResult, activeCategory, queueLength = 0, processedCount = 0, onResetCount }: ScanInputProps) {
+export function ScanInput({ onScan, onBulkUpload, disabled, lastResult, activeCategory, queueLength = 0, processedCount = 0, onResetCount, archiveDate }: ScanInputProps) {
   const [value, setValue] = useState('');
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkValue, setBulkValue] = useState('');
@@ -128,11 +129,20 @@ export function ScanInput({ onScan, onBulkUpload, disabled, lastResult, activeCa
 
             {/* Judul + subtitle */}
             <div className="min-w-0 flex-1 overflow-hidden">
-              <h2 className="font-display uppercase text-base font-bold leading-none truncate">
-                {activeCourierInfo ? `Scan ${activeCourierInfo.name}` : 'Scan Resi'}
+              <h2 className="font-display uppercase text-base font-bold leading-none truncate flex items-center gap-2">
+                <span>{activeCourierInfo ? `Scan ${activeCourierInfo.name}` : 'Scan Resi'}</span>
+                {archiveDate && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">
+                    SUSULAN
+                  </span>
+                )}
               </h2>
               <p className="mt-1 font-mono text-[11px] text-muted-foreground leading-none whitespace-nowrap">
-                {bulkMode ? 'paste banyak resi sekaligus' : 'scan barcode atau ketik manual'}
+                {archiveDate
+                  ? `resi susulan untuk tanggal ${archiveDate}`
+                  : bulkMode
+                    ? 'paste banyak resi sekaligus'
+                    : 'scan barcode atau ketik manual'}
               </p>
             </div>
 
